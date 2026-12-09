@@ -148,8 +148,9 @@ async function startSession(){
   await n.startNotifications();
   for(const q of Q.init){await send(q); await new Promise(r=>setTimeout(r,120))}
   clearInterval(pollT); clearInterval(upT);
-  pollT=setInterval(()=>send(Q.main),500);
-  upT=setInterval(()=>send(Q.uptime),2000);
+  // un solo "metronomo": una domanda alla volta, ogni 4° colpo chiede l'uptime
+  let tick=0;
+  pollT=setInterval(()=>send(++tick%4===0?Q.uptime:Q.main),500);
   lastRx=Date.now();
   setStatus('Collegato · registrazione attiva','var(--ok)');
   $('bMark').disabled=false;
