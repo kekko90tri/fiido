@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fiido D11 Logger</title>
+<style>
+:root{--bg:#111315;--card:#1c1f22;--ink:#eef0f2;--dim:#8a9096;--ok:#3ecf6e;--warn:#ffb020;--bad:#ff4d4d;--acc:#3aa0ff}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.4 system-ui,-apple-system,Roboto,sans-serif;padding:14px;padding-bottom:40px}
+h1{font-size:20px;margin:0 0 10px}
+.status{display:flex;align-items:center;gap:10px;font-weight:600;font-size:18px;margin:6px 0 14px}
+.dot{width:16px;height:16px;border-radius:50%;background:var(--dim);flex:none}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.card{background:var(--card);border-radius:12px;padding:12px}
+.card .l{font-size:13px;color:var(--dim)}
+.card .v{font-size:28px;font-weight:700;font-variant-numeric:tabular-nums}
+button{font:inherit;font-weight:600;border:0;border-radius:12px;padding:14px;min-height:52px;width:100%;color:#fff;background:#2b3036;margin-top:10px}
+button.primary{background:var(--acc)}
+button.mark{background:var(--bad);font-size:20px;min-height:72px}
+button:disabled{opacity:.4}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+#events{margin-top:14px;font-size:14px;font-family:ui-monospace,monospace;background:var(--card);border-radius:12px;padding:10px;max-height:40vh;overflow:auto;white-space:pre-wrap}
+.e-bad{color:var(--bad)}.e-warn{color:var(--warn)}.e-ok{color:var(--ok)}
+#raw{font-family:ui-monospace,monospace;font-size:12px;color:var(--dim);word-break:break-all;margin-top:10px}
+#env{font-size:13px;color:var(--warn);margin-bottom:8px}
+</style>
+</head>
+<body>
+<h1>Fiido D11 · Logger diagnostico</h1>
+<div id="env"></div>
+<div class="status"><span class="dot" id="dot"></span><span id="st">Non collegato</span></div>
+
+<div class="grid">
+  <div class="card"><div class="l">Uptime centralina</div><div class="v" id="up">–</div></div>
+  <div class="card"><div class="l">Livello assistenza</div><div class="v" id="lvl">–</div></div>
+  <div class="card"><div class="l">Batteria? (byte 8)</div><div class="v" id="bat">–</div></div>
+  <div class="card"><div class="l">Ultima risposta</div><div class="v" id="age">–</div></div>
+  <div class="card"><div class="l">Riavvii rilevati</div><div class="v" id="nreset">0</div></div>
+  <div class="card"><div class="l">Cadute collegamento</div><div class="v" id="ndisc">0</div></div>
+</div>
+
+<button class="primary" id="bConnect">Collega la bici</button>
+<button id="bAll">Non la trova? Mostra tutti i dispositivi</button>
+<button class="mark" id="bMark" disabled>⚠ Segna problema adesso</button>
+<div class="row">
+  <button id="bSave">Scarica log (CSV)</button>
+  <button id="bClear">Nuovo log</button>
+</div>
+
+<div id="events"></div>
+<div id="raw"></div>
+
+<script>
+{
+const SVC='00010203-0405-0607-0809-0a0b0c0dffe0';
+const CH_NOTIFY='00010203-0405-0607-0809-0a0b0c0dffe1';
+const CH_WRITE='00010203-0405-0607-0809-0a0b0c0dffe2';
+// Solo le stesse "domande" di lettura che fa l'app Fiido (nessun comando, nessuna impostazione).
+const Q={main:[0x46,0x64,0x55,0x26,0x1c,0x4d], uptime:[0x46,0x64,0x55,0x0c,0xc8,0xb3],
+  init:[[0x46,0x64,0x55,0x04,0x53,0x20],[0x46,0x64,0x55,0x0c,0x96,0xed],[0x46,0x64,0x55,0x0c,0xaf,0xd4],[0x46,0x64,0x55,0x0d,0x60,0x1a],[0x46,0x64,0x55,0x0d,0x7b,0x01]]};
+const $=id=>document.getElementById(id);
+const hex=a=>Array.from(a,b=>b.toString(16).padStart(2,'0')).join(' ');
+const ts=()=>{const d=new Date();return d.toLocaleTimeString('it-IT',{hour12:false})+'.'+String(d.getMilliseconds()).padStart(3,'0')};
+const iso=()=>{const d=new Date(),p=n=>String(n).padStart(2,'0');return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())} ${ts()}`};
+
+let device=null, chW=null, pollT=null, upT=null, buf=[], wantConnected=false, discAt=null;
+let lastRx=0, lastMain=null, lastUptime=null, noReplyFlag=false, accPeak=0, lastShock=0;
+let nReset=0, nDisc=0, rows=[], wake=null;
+
+// --- persistenza (sopravvive a un ricaricamento della pagina) ---
+try{const s=JSON.parse(localStorage.getItem('fiidoLog')||'null'); if(s){rows=s.rows||[];nReset=s.nReset||0;nDisc=s.nDisc||0;}}catch(e){}
+function persist(){try{localStorage.setItem('fiidoLog',JSON.stringify({rows,nReset,nDisc}))}catch(e){}}
+setInterval(persist,5000);
+
+function addRow(kind,detail,frame,extra={}){
+  rows.push({t:iso(),ms:Date.now(),kind,detail,hex:frame?hex(frame):'',uptime:extra.uptime??'',lvl:extra.lvl??'',acc:extra.acc??''});
+}
+function ev(kind,detail,cls){
+  addRow(kind,detail);
+  const div=document.createElement('div'); div.className=cls||''; div.textContent=`${ts()}  ${kind}  ${detail}`;
+  $('events').prepend(div); persist();
+}
+function setStatus(txt,color){$('st').textContent=txt;$('dot').style.background=color}
+function counters(){$('nreset').textContent=nReset;$('ndisc').textContent=nDisc}
+counters();
+
+// --- ambiente ---
+const env=[];
+if(!window.isSecureContext) env.push('Pagina non sicura: apri il file da un indirizzo https:// (vedi istruzioni).');
+if(!navigator.bluetooth) env.push('Web Bluetooth non disponibile: usa Chrome su Android.');
+$('env').textContent=env.join(' ');
+
+// --- accelerometro: picco di scossa tra un campione e l'altro ---
+window.addEventListener('devicemotion',e=>{
+  const a=e.acceleration; if(!a||a.x==null) return;
+  const m=Math.sqrt(a.x*a.x+a.y*a.y+a.z*a.z);
+  if(m>accPeak) accPeak=m;
+  if(m>15 && Date.now()-lastShock>1000){lastShock=Date.now(); ev('SCOSSA',`${m.toFixed(1)} m/s²`,'e-warn')}
+});
+
+// --- parser: intestazione 46 64 AA, lunghezza, comando, dati, XOR ---
+function onData(dv){
+  for(let i=0;i<dv.byteLength;i++) buf.push(dv.getUint8(i));
+  while(buf.length>=6){
+    const s=buf.findIndex((b,i)=>b===0x46&&buf[i+1]===0x64&&buf[i+2]===0xaa);
+    if(s<0){buf=buf.slice(-2);return}
+    if(s>0) buf=buf.slice(s);
+    if(buf.length<4) return;
+    const total=buf[3]+6; if(buf.length<total) return;
+    const f=buf.slice(0,total); buf=buf.slice(total);
+    let x=0; for(let i=0;i<total-1;i++) x^=f[i];
+    if(x!==f[total-1]){ev('CHECKSUM','frame corrotto','e-warn');addRow('RAW_BAD','',f);continue}
+    handleFrame(f);
+  }
+}
+function handleFrame(f){
+  lastRx=Date.now();
+  if(noReplyFlag){noReplyFlag=false; ev('RISPOSTE OK','la bici risponde di nuovo','e-ok')}
+  const cmd=f[4], d=f.slice(5,-1);
+  if(cmd===0x1c && f[3]===0x26){
+    const lvl=d[10], bat=d[8];
+    addRow('MAIN','',f,{lvl,acc:accPeak.toFixed(1)}); accPeak=0;
+    if(lastMain){
+      if(lastMain[8]!==bat) ev('BATTERIA?',`byte8 ${lastMain[8]} → ${bat}`,'e-bad');
+      if(lastMain[10]!==lvl) ev('LIVELLO',`${lastMain[10]} → ${lvl}`);
+      if(lastMain[11]!==d[11]) ev('STATO',`byte11 ${lastMain[11]} → ${d[11]}`);
+    }
+    lastMain=d;
+    $('lvl').textContent=lvl; $('bat').textContent=bat; $('raw').textContent=hex(f);
+  } else if(cmd===0xc8){
+    const up=(d[d.length-2]<<8)|d[d.length-1];
+    addRow('UPTIME','',f,{uptime:up});
+    if(lastUptime!==null && up+5<lastUptime){nReset++;counters();ev('RIAVVIO CENTRALINA',`uptime ${lastUptime}s → ${up}s`,'e-bad')}
+    lastUptime=up;
+    $('up').textContent=Math.floor(up/60)+'m '+(up%60)+'s';
+  } else addRow('ALTRO','',f);
+}
+
+async function send(arr){ if(!chW) return; try{await chW.writeValueWithoutResponse(new Uint8Array(arr))}catch(e){} }
+
+async function startSession(){
+  const server=await device.gatt.connect();
+  const svc=await server.getPrimaryService(SVC);
+  const n=await svc.getCharacteristic(CH_NOTIFY);
+  chW=await svc.getCharacteristic(CH_WRITE);
+  n.addEventListener('characteristicvaluechanged',e=>onData(e.target.value));
+  await n.startNotifications();
+  for(const q of Q.init){await send(q); await new Promise(r=>setTimeout(r,120))}
+  clearInterval(pollT); clearInterval(upT);
+  pollT=setInterval(()=>send(Q.main),500);
+  upT=setInterval(()=>send(Q.uptime),2000);
+  lastRx=Date.now();
+  setStatus('Collegato · registrazione attiva','var(--ok)');
+  $('bMark').disabled=false;
+}
+
+async function onDisconnect(){
+  clearInterval(pollT); clearInterval(upT); chW=null;
+  if(!wantConnected) return;
+  nDisc++; counters(); discAt=Date.now();
+  ev('DISCONNESSO','collegamento perso','e-bad');
+  setStatus('Collegamento perso · riprovo…','var(--bad)');
+  while(wantConnected){
+    await new Promise(r=>setTimeout(r,1500));
+    try{await startSession(); ev('RICOLLEGATO',`dopo ${((Date.now()-discAt)/1000).toFixed(1)} s`,'e-ok'); return}catch(e){}
+  }
+}
+
+$('bAll').onclick=()=>connect(true);
+$('bConnect').onclick=()=>connect(false);
+async function connect(all){
+  try{
+    device=await navigator.bluetooth.requestDevice(all?{acceptAllDevices:true,optionalServices:[SVC]}:{filters:[{namePrefix:'FIIDO'},{namePrefix:'Fiido'},{services:[SVC]}],optionalServices:[SVC]});
+    device.addEventListener('gattserverdisconnected',onDisconnect);
+    wantConnected=true;
+    ev('INIZIO',`collegamento a ${device.name}`);
+    setStatus('Collegamento…','var(--warn)');
+    await startSession();
+    try{wake=await navigator.wakeLock.request('screen')}catch(e){ev('AVVISO','schermo potrebbe spegnersi: tienilo acceso','e-warn')}
+  }catch(e){setStatus('Errore: '+e.message,'var(--bad)')}
+}
+document.addEventListener('visibilitychange',async()=>{
+  if(document.visibilityState==='visible' && wantConnected){try{wake=await navigator.wakeLock.request('screen')}catch(e){}}
+  else if(document.visibilityState==='hidden' && wantConnected) ev('AVVISO','pagina in background: la registrazione può fermarsi','e-warn');
+});
+
+// --- controllo silenzio: la bici smette di rispondere ma il Bluetooth resta su ---
+setInterval(()=>{
+  if(!chW||!lastRx) {$('age').textContent='–';return}
+  const s=(Date.now()-lastRx)/1000;
+  $('age').textContent=s<1?'ora':s.toFixed(0)+' s fa';
+  if(s>2.5 && !noReplyFlag){noReplyFlag=true; ev('NESSUNA RISPOSTA','la bici non risponde da 2,5 s','e-bad')}
+},500);
+
+$('bMark').onclick=()=>{ev('PROBLEMA SEGNALATO','premuto dal ciclista','e-bad'); if(navigator.vibrate) navigator.vibrate(200)};
+
+$('bSave').onclick=()=>{
+  persist();
+  const head='ora,ms,tipo,dettaglio,uptime_s,livello,picco_acc,frame_hex\n';
+  const esc=s=>'"'+String(s).replace(/"/g,'""')+'"';
+  const csv=head+rows.map(r=>[r.t,r.ms,r.kind,r.detail,r.uptime,r.lvl,r.acc,r.hex].map(esc).join(',')).join('\n');
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv'}));
+  const d=new Date(); a.download=`fiido-log-${d.getFullYear()}${String(d.getMonth()+1).padStart(2,'0')}${String(d.getDate()).padStart(2,'0')}-${String(d.getHours()).padStart(2,'0')}${String(d.getMinutes()).padStart(2,'0')}.csv`;
+  document.body.appendChild(a); a.click(); a.remove();
+};
+$('bClear').onclick=()=>{
+  if(rows.length && !$('bClear').dataset.sure){$('bClear').dataset.sure=1;$('bClear').textContent='Sicuro? Tocca di nuovo';setTimeout(()=>{delete $('bClear').dataset.sure;$('bClear').textContent='Nuovo log'},3000);return}
+  rows=[];nReset=0;nDisc=0;counters();$('events').innerHTML='';persist();
+  delete $('bClear').dataset.sure;$('bClear').textContent='Nuovo log';
+};
+for(const r of rows.filter(r=>!['MAIN','UPTIME','ALTRO','RAW_BAD'].includes(r.kind)).slice(-50)){
+  const div=document.createElement('div');div.textContent=`${r.t.slice(11)}  ${r.kind}  ${r.detail}`;$('events').prepend(div);
+}
+}
+</script>
+</body>
+</html>
