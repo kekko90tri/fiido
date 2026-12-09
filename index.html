@@ -23,12 +23,14 @@ button:disabled{opacity:.4}
 #events{margin-top:14px;font-size:14px;font-family:ui-monospace,monospace;background:var(--card);border-radius:12px;padding:10px;max-height:40vh;overflow:auto;white-space:pre-wrap}
 .e-bad{color:var(--bad)}.e-warn{color:var(--warn)}.e-ok{color:var(--ok)}
 #raw{font-family:ui-monospace,monospace;font-size:12px;color:var(--dim);word-break:break-all;margin-top:10px}
-#env{font-size:13px;color:var(--warn);margin-bottom:8px}
+#env,#mot{font-size:13px;color:var(--warn);margin-bottom:8px}
+#mot.ok{color:var(--ok)}
 </style>
 </head>
 <body>
 <h1>Fiido D11 · Logger diagnostico</h1>
 <div id="env"></div>
+<div id="mot">Accelerometro: in attesa di dati…</div>
 <div class="status"><span class="dot" id="dot"></span><span id="st">Non collegato</span></div>
 
 <div class="grid">
@@ -92,9 +94,15 @@ if(!navigator.bluetooth) env.push('Web Bluetooth non disponibile: usa Chrome su 
 $('env').textContent=env.join(' ');
 
 // --- accelerometro: picco di scossa tra un campione e l'altro ---
+let motionOk=false;
+setTimeout(()=>{if(!motionOk){$('mot').textContent='⚠ Accelerometro: nessun dato. Chrome → ⋮ → Impostazioni → Impostazioni sito → Sensori di movimento → Consenti.'}},8000);
 window.addEventListener('devicemotion',e=>{
-  const a=e.acceleration; if(!a||a.x==null) return;
-  const m=Math.sqrt(a.x*a.x+a.y*a.y+a.z*a.z);
+  const a=e.acceleration, g=e.accelerationIncludingGravity;
+  let m=null;
+  if(a&&a.x!=null) m=Math.sqrt(a.x*a.x+a.y*a.y+a.z*a.z);
+  else if(g&&g.x!=null) m=Math.abs(Math.sqrt(g.x*g.x+g.y*g.y+g.z*g.z)-9.81);
+  if(m===null) return;
+  if(!motionOk){motionOk=true;$('mot').textContent='Accelerometro: attivo';$('mot').className='ok'}
   if(m>accPeak) accPeak=m;
   if(m>15 && Date.now()-lastShock>1000){lastShock=Date.now(); ev('SCOSSA',`${m.toFixed(1)} m/s²`,'e-warn')}
 });
