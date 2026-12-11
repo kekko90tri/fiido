@@ -132,7 +132,12 @@ function handleFrame(f){
     if(lastMain){
       if(lastMain[8]!==bat) ev('BATTERIA?',`byte8 ${lastMain[8]} → ${bat}`,'e-bad');
       if(lastMain[10]!==lvl) ev('LIVELLO',`${lastMain[10]} → ${lvl}`);
-      if(lastMain[11]!==d[11]) ev('STATO',`byte11 ${lastMain[11]} → ${d[11]}`);
+      if(lastMain[11]!==d[11]){
+        const was=lastMain[11], now=d[11];
+        if((was&8)!==(now&8)) ev(now&8?'LUCE ON':'LUCE OFF',`byte11 ${was} → ${now}`,now&8?'':'e-warn');
+        if((was&32)!==(now&32)) ev(now&32?'TURBO OFF':'TURBO ON',`byte11 ${was} → ${now}`,now&32?'e-warn':'');
+        if(((was^now)&~40)!==0) ev('STATO',`byte11 ${was} → ${now}`);
+      }
     }
     lastMain=d;
     $('lvl').textContent=lvl; $('bat').textContent=bat; $('raw').textContent=hex(f);
