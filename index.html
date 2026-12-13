@@ -142,7 +142,7 @@ function handleFrame(f){
     const lvl=d[10], bat=d[8];
     const spd=((d[6]<<8)|d[7])/10, trip=((d[4]<<8)|d[5])/10, odo=((d[2]<<8)|d[3])/10;
     addRow('MAIN','',f,{lvl,acc:accPeak.toFixed(1),spd,trip}); accPeak=0;
-    $('spd').innerHTML=(spd/1.609).toFixed(1)+' mph<div style="font-size:14px;font-weight:400;color:var(--dim)">'+spd.toFixed(1)+' km/h</div>';
+    $('spd').textContent=spd.toFixed(1)+' km/h';
     $('trip').textContent=trip.toFixed(1)+' · '+odo.toFixed(0)+' km';
     if(lastMain){
       if(lastMain[8]!==bat) ev('BATTERIA?',`byte8 ${lastMain[8]} → ${bat}`,'e-bad');
