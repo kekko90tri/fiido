@@ -19,6 +19,9 @@ button{font:inherit;font-weight:600;border:0;border-radius:12px;padding:14px;min
 button.primary{background:var(--acc)}
 button.mark{background:var(--bad);font-size:20px;min-height:72px}
 button:disabled{opacity:.4}
+.tags{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:10px}
+.tags button{margin:0;min-height:48px;font-size:14px;padding:8px;background:#2b3036;border:2px solid transparent}
+.tags button.on{background:#1d3b55;border-color:var(--acc)}
 .row{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 #events{margin-top:14px;font-size:14px;font-family:ui-monospace,monospace;background:var(--card);border-radius:12px;padding:10px;max-height:40vh;overflow:auto;white-space:pre-wrap}
 .e-bad{color:var(--bad)}.e-warn{color:var(--warn)}.e-ok{color:var(--ok)}
@@ -44,6 +47,11 @@ button:disabled{opacity:.4}
   <div class="card"><div class="l">Cadute collegamento</div><div class="v" id="ndisc">0</div></div>
 </div>
 
+<div class="tags">
+  <button data-tag="piegata">Piegata oggi</button>
+  <button data-tag="pioggia">Pioggia / umido</button>
+  <button data-tag="usb">Telefono in carica USB</button>
+</div>
 <button class="primary" id="bConnect">Collega la bici</button>
 <button id="bAll">Non la trova? Mostra tutti i dispositivi</button>
 <button class="mark" id="bMark" disabled>⚠ Segna problema adesso</button>
@@ -74,11 +82,13 @@ let nReset=0, nDisc=0, rows=[], wake=null;
 
 // --- persistenza (sopravvive a un ricaricamento della pagina) ---
 try{const s=JSON.parse(localStorage.getItem('fiidoLog')||'null'); if(s){rows=s.rows||[];nReset=s.nReset||0;nDisc=s.nDisc||0;}}catch(e){}
+let tags={};try{tags=JSON.parse(localStorage.getItem('fiidoTags')||'{}')}catch(e){}
+const condStr=()=>Object.keys(tags).filter(k=>tags[k]).join('+');
 function persist(){try{localStorage.setItem('fiidoLog',JSON.stringify({rows,nReset,nDisc}))}catch(e){}}
 setInterval(persist,5000);
 
 function addRow(kind,detail,frame,extra={}){
-  rows.push({t:iso(),ms:Date.now(),kind,detail,hex:frame?hex(frame):'',uptime:extra.uptime??'',lvl:extra.lvl??'',acc:extra.acc??'',spd:extra.spd??'',trip:extra.trip??''});
+  rows.push({t:iso(),ms:Date.now(),kind,detail,hex:frame?hex(frame):'',uptime:extra.uptime??'',lvl:extra.lvl??'',acc:extra.acc??'',spd:extra.spd??'',trip:extra.trip??'',cond:condStr()});
 }
 function ev(kind,detail,cls){
   addRow(kind,detail);
@@ -195,6 +205,7 @@ async function connect(all){
     device.addEventListener('gattserverdisconnected',onDisconnect);
     wantConnected=true;
     ev('INIZIO',`collegamento a ${device.name}`);
+    ev('CONDIZIONI',condStr()||'nessuna');
     setStatus('Collegamento…','var(--warn)');
     await startSession();
     try{wake=await navigator.wakeLock.request('screen')}catch(e){ev('AVVISO','schermo potrebbe spegnersi: tienilo acceso','e-warn')}
@@ -217,9 +228,9 @@ $('bMark').onclick=()=>{ev('PROBLEMA SEGNALATO','premuto dal ciclista','e-bad');
 
 $('bSave').onclick=()=>{
   persist();
-  const head='ora,ms,tipo,dettaglio,uptime_s,livello,picco_acc,frame_hex,velocita_kmh,viaggio_km\n';
+  const head='ora,ms,tipo,dettaglio,uptime_s,livello,picco_acc,frame_hex,velocita_kmh,viaggio_km,condizioni\n';
   const esc=s=>'"'+String(s).replace(/"/g,'""')+'"';
-  const csv=head+rows.map(r=>[r.t,r.ms,r.kind,r.detail,r.uptime,r.lvl,r.acc,r.hex,r.spd??'',r.trip??''].map(esc).join(',')).join('\n');
+  const csv=head+rows.map(r=>[r.t,r.ms,r.kind,r.detail,r.uptime,r.lvl,r.acc,r.hex,r.spd??'',r.trip??'',r.cond??''].map(esc).join(',')).join('\n');
   const a=document.createElement('a');
   a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv'}));
   const d=new Date(); a.download=`fiido-log-${d.getFullYear()}${String(d.getMonth()+1).padStart(2,'0')}${String(d.getDate()).padStart(2,'0')}-${String(d.getHours()).padStart(2,'0')}${String(d.getMinutes()).padStart(2,'0')}.csv`;
@@ -230,6 +241,12 @@ $('bClear').onclick=()=>{
   rows=[];nReset=0;nDisc=0;counters();$('events').innerHTML='';persist();
   delete $('bClear').dataset.sure;$('bClear').textContent='Nuovo log';
 };
+document.querySelectorAll('[data-tag]').forEach(b=>{
+  const k=b.dataset.tag; b.classList.toggle('on',!!tags[k]);
+  b.onclick=()=>{tags[k]=!tags[k];b.classList.toggle('on',tags[k]);
+    try{localStorage.setItem('fiidoTags',JSON.stringify(tags))}catch(e){}
+    ev('CONDIZIONI',condStr()||'nessuna')};
+});
 for(const r of rows.filter(r=>!['MAIN','UPTIME','ALTRO','RAW_BAD'].includes(r.kind)).slice(-50)){
   const div=document.createElement('div');div.textContent=`${r.t.slice(11)}  ${r.kind}  ${r.detail}`;$('events').prepend(div);
 }
