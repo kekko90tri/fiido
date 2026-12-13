@@ -34,6 +34,8 @@ button:disabled{opacity:.4}
 <div class="status"><span class="dot" id="dot"></span><span id="st">Non collegato</span></div>
 
 <div class="grid">
+  <div class="card"><div class="l">Velocità</div><div class="v" id="spd">–</div></div>
+  <div class="card"><div class="l">Viaggio · totale</div><div class="v" id="trip" style="font-size:22px">–</div></div>
   <div class="card"><div class="l">Uptime centralina</div><div class="v" id="up">–</div></div>
   <div class="card"><div class="l">Livello assistenza</div><div class="v" id="lvl">–</div></div>
   <div class="card"><div class="l">Batteria? (byte 8)</div><div class="v" id="bat">–</div></div>
@@ -76,7 +78,7 @@ function persist(){try{localStorage.setItem('fiidoLog',JSON.stringify({rows,nRes
 setInterval(persist,5000);
 
 function addRow(kind,detail,frame,extra={}){
-  rows.push({t:iso(),ms:Date.now(),kind,detail,hex:frame?hex(frame):'',uptime:extra.uptime??'',lvl:extra.lvl??'',acc:extra.acc??''});
+  rows.push({t:iso(),ms:Date.now(),kind,detail,hex:frame?hex(frame):'',uptime:extra.uptime??'',lvl:extra.lvl??'',acc:extra.acc??'',spd:extra.spd??'',trip:extra.trip??''});
 }
 function ev(kind,detail,cls){
   addRow(kind,detail);
@@ -128,10 +130,14 @@ function handleFrame(f){
   const cmd=f[4], d=f.slice(5,-1);
   if(cmd===0x1c && f[3]===0x26){
     const lvl=d[10], bat=d[8];
-    addRow('MAIN','',f,{lvl,acc:accPeak.toFixed(1)}); accPeak=0;
+    const spd=((d[6]<<8)|d[7])/10, trip=((d[4]<<8)|d[5])/10, odo=((d[2]<<8)|d[3])/10;
+    addRow('MAIN','',f,{lvl,acc:accPeak.toFixed(1),spd,trip}); accPeak=0;
+    $('spd').textContent=spd.toFixed(1)+' km/h';
+    $('trip').textContent=trip.toFixed(1)+' · '+odo.toFixed(0)+' km';
     if(lastMain){
       if(lastMain[8]!==bat) ev('BATTERIA?',`byte8 ${lastMain[8]} → ${bat}`,'e-bad');
       if(lastMain[10]!==lvl) ev('LIVELLO',`${lastMain[10]} → ${lvl}`);
+      if((lastMain[13]&128)!==(d[13]&128)) ev(d[13]&128?'CAMMINATA ON':'CAMMINATA OFF','assistenza alla camminata');
       if(lastMain[11]!==d[11]){
         const was=lastMain[11], now=d[11];
         if((was&8)!==(now&8)) ev(now&8?'LUCE ON':'LUCE OFF',`byte11 ${was} → ${now}`,now&8?'':'e-warn');
@@ -211,9 +217,9 @@ $('bMark').onclick=()=>{ev('PROBLEMA SEGNALATO','premuto dal ciclista','e-bad');
 
 $('bSave').onclick=()=>{
   persist();
-  const head='ora,ms,tipo,dettaglio,uptime_s,livello,picco_acc,frame_hex\n';
+  const head='ora,ms,tipo,dettaglio,uptime_s,livello,picco_acc,frame_hex,velocita_kmh,viaggio_km\n';
   const esc=s=>'"'+String(s).replace(/"/g,'""')+'"';
-  const csv=head+rows.map(r=>[r.t,r.ms,r.kind,r.detail,r.uptime,r.lvl,r.acc,r.hex].map(esc).join(',')).join('\n');
+  const csv=head+rows.map(r=>[r.t,r.ms,r.kind,r.detail,r.uptime,r.lvl,r.acc,r.hex,r.spd??'',r.trip??''].map(esc).join(',')).join('\n');
   const a=document.createElement('a');
   a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv'}));
   const d=new Date(); a.download=`fiido-log-${d.getFullYear()}${String(d.getMonth()+1).padStart(2,'0')}${String(d.getDate()).padStart(2,'0')}-${String(d.getHours()).padStart(2,'0')}${String(d.getMinutes()).padStart(2,'0')}.csv`;
